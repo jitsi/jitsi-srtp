@@ -83,8 +83,14 @@ jobs:
           name: javah
           path: target/native
 
+      # Pull the public base images without the Docker credentials of the
+      # runner image. With them, Docker Hub refuses the pull ("401 Unauthorized:
+      # incorrect username or password").
       - name: Build natives with CMake in Docker
-        run: resources/ubuntu-build-docker.sh ${{ matrix.arch }} ${{ matrix.dist.dist }} ${{ env.RELEASE_JAVA_VERSION }} ${{ matrix.dist.libssl }}
+        run: |
+          export DOCKER_CONFIG="$RUNNER_TEMP/docker-config"
+          mkdir -p "$DOCKER_CONFIG"
+          resources/ubuntu-build-docker.sh ${{ matrix.arch }} ${{ matrix.dist.dist }} ${{ env.RELEASE_JAVA_VERSION }} ${{ matrix.dist.libssl }}
 
       - name: Upload lib as artifact
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f  # v6
