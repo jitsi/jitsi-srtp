@@ -11,9 +11,14 @@ env:
   RELEASE_JAVA_VERSION: 11
   UBUNTU_MIRROR_AMD64: http://azure.archive.ubuntu.com/ubuntu
   DOCKER_BUILDKIT: 1
+  # Do not sync releases to Maven Central. To put a release there, run the
+  # central-sync workflow of jitsi-maven-repository by hand.
+  CENTRAL: 'false'
 
+# A new push to a PR cancels the older run of that PR. Each push to master
+# gets its own group, so that no release run is cancelled.
 concurrency:
-  group: ${{ github.ref }}
+  group: ${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: true
 
 jobs:
@@ -137,6 +142,8 @@ jobs:
       - ubuntu_natives
       - mac_natives
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - name: Checkout
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6
@@ -149,9 +156,6 @@ jobs:
           distribution: temurin
           java-version: ${{ env.RELEASE_JAVA_VERSION }}
           cache: maven
-          server-id: ossrh
-          server-username: SONATYPE_USER
-          server-password: SONATYPE_PW
 
       - name: Download natives
         uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53  # v6
@@ -192,25 +196,51 @@ jobs:
           name: jars
           path: target/*.jar
 
-      - name: Test including natives and release to Maven Central
+      - name: Build and sign the release into a staging folder
         if: github.ref == 'refs/heads/master'
         env:
-          SONATYPE_USER: ${{ secrets.SONATYPE_USER_2 }}
-          SONATYPE_PW: ${{ secrets.SONATYPE_PW_2 }}
+          GPG_KEY: ${{ secrets.GPG_KEY }}
+          GPG_PW: ${{ secrets.GPG_PW }}
         run: |
-          cat <(echo -e "${{ secrets.GPG_KEY }}") | gpg --batch --import
+          echo -e "$GPG_KEY" | gpg --batch --import
           gpg --list-secret-keys --keyid-format LONG
           mvn \
             --no-transfer-progress \
             --batch-mode \
-            -Dgpg.passphrase="${{ secrets.GPG_PW }}" \
+            -Dgpg.passphrase="$GPG_PW" \
             -DperformRelease=true \
             -Drelease=true \
             -DskipTests \
             -Dosgi-native=true \
+            -DaltDeploymentRepository=staging::default::file://${{ runner.temp }}/staging \
             deploy
 
-      - name: Attach final jars (after releasing to Maven Central)
+      # A sparse checkout of the action and its tools. A call by
+      # jitsi/jitsi-maven-repository/...@<sha> downloads the whole repository.
+      - name: Checkout the publish action
+        if: github.ref == 'refs/heads/master'
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6
+        with:
+          repository: jitsi/jitsi-maven-repository
+          ref: 45c5c7cb1402fdd5847d55a7e5da9ec1c03e6928
+          path: jitsi-maven-repository
+          filter: blob:none
+          sparse-checkout: |
+            /tools/
+            /.github/actions/
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Publish to jitsi-maven-repository
+        if: github.ref == 'refs/heads/master'
+        uses: ./jitsi-maven-repository/.github/actions/publish
+        with:
+          staging-dir: ${{ runner.temp }}/staging
+          central: ${{ env.CENTRAL }}
+          client-id: ${{ vars.JMR_PUBLISH_CLIENT_ID }}
+          private-key: ${{ secrets.JMR_PUBLISH_PRIVATE_KEY }}
+
+      - name: Attach final jars (after the release)
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f  # v6
         if: github.ref == 'refs/heads/master'
         with:
